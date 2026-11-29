@@ -4,14 +4,18 @@ from urllib.parse import urlsplit
 
 from src.base62 import decode, encode
 from src.hash_table import HashTable
+from src.linear_probing import LinearProbingHashTable
 
 
 class URLShortener:
     """Shorten absolute HTTP(S) URLs and expand their Base62 codes."""
 
-    def __init__(self):
-        self._url_to_code: HashTable[str] = HashTable()
-        self._code_to_url: HashTable[str] = HashTable()
+    def __init__(
+        self,
+        table_type: type[HashTable[str]] | type[LinearProbingHashTable[str]] = HashTable,
+    ):
+        self._url_to_code: HashTable[str] | LinearProbingHashTable[str] = table_type()
+        self._code_to_url: HashTable[str] | LinearProbingHashTable[str] = table_type()
         self._next_id = 0
 
     def shorten(self, url: str) -> str:

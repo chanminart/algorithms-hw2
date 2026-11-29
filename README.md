@@ -20,7 +20,9 @@
 | 파일 | 하는 일 |
 | --- | --- |
 | `SPEC.md` | 명세 틀. 에이전트가 초안을 쓰고 **본인이 고칩니다** |
-| `src/` · `tests/` · `experiments/` | 비어 있습니다. 수업에서 채웁니다 |
+| `src/` | Base62, 개별 체이닝·선형 탐지 해시 테이블, URL 단축기와 웹 서버 |
+| `tests/` | 단위 테스트 |
+| `experiments/` | 해시 테이블 탐색 비용 실험과 CSV/SVG 결과 |
 | `tools/catchup.sh` | 수업 중 놓친 단계를 따라잡는 스크립트 |
 | `Makefile` | `make test` · `make serve` · `make experiment` |
 
@@ -35,10 +37,12 @@
 | --- | --- |
 | 테스트 | `make test` |
 | 웹 서버 (포트 8000) | `make serve` |
-| 충돌 실험 | `make experiment` |
+| 해시 탐색 비용 비교 | `make experiment` |
 | 놓친 단계 따라잡기 | `sh tools/catchup.sh <단계 번호>` |
 
 외부 라이브러리는 쓰지 않습니다. Python 표준 모듈만으로 충분합니다.
+`make experiment`는 두 충돌 처리 방식의 측정값과 이론값을
+`experiments/results.csv`와 `experiments/results.svg`에 저장합니다.
 
 ## 로컬에서 하기
 

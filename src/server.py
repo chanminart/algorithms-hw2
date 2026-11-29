@@ -5,6 +5,8 @@ from html import escape
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlsplit
 
+from src.hash_table import HashTable
+from src.linear_probing import LinearProbingHashTable
 from src.shortener import URLShortener
 
 MAX_FORM_BYTES = 16_384
@@ -127,54 +129,102 @@ class ShortenerRequestHandler(BaseHTTPRequestHandler):
         return self._page("Short link created", content)
 
     def _table_page(self) -> str:
-        table = self.server.shortener._url_to_code
-        sections = []
-        for bucket_index, first_node in enumerate(table.buckets):
+        active_table = self.server.shortener._url_to_code
+        if isinstance(active_table, HashTable):
+            chaining_table = active_table
+            linear_table = LinearProbingHashTable(
+                capacity=active_table.capacity, max_load=None
+            )
+            for key, value in active_table.items():
+                linear_table.put(key, value)
+        else:
+            linear_table = active_table
+            chaining_table = HashTable(capacity=active_table.capacity, max_load=None)
+            for key, value in active_table.items():
+                chaining_table.put(key, value)
+
+        chain_sections = []
+        for bucket_index, first_node in enumerate(chaining_table.buckets):
             node_markup = []
             node = first_node
             while node is not None:
-                node_markup.append(self._table_node(table, node.key, node.value))
+                _, _, probes = chaining_table.search(node.key)
+                node_markup.append(
+                    self._table_node(
+                        chaining_table,
+                        node.key,
+                        node.value,
+                        probes,
+                        "Bucket",
+                        bucket_index,
+                    )
+                )
                 node = node.next
             chain = " &rarr; ".join(node_markup) if node_markup else "<em>Empty</em>"
-            sections.append(
+            chain_sections.append(
                 f'<section class="bucket"><h2>Bucket {bucket_index}</h2>'
                 f'<div class="chain">{chain}</div></section>'
             )
 
+        linear_entries = []
+        for cell_index, entry in enumerate(linear_table.slots):
+            if entry is None:
+                continue
+            key, value = entry
+            _, _, probes = linear_table.search(key)
+            linear_entries.append(
+                self._table_node(linear_table, key, value, probes, "Cell", cell_index)
+            )
+
         content = (
-            "<main><h1>Current hash table</h1>"
-            f"<p>Capacity: {table.capacity}; entries: {table.size}; "
-            f"load factor: {table.load_factor:.3f}</p>"
-            f'{"".join(sections)}'
+            "<main><h1>Hash table comparison</h1>"
+            "<h2>Separate chaining</h2>"
+            f"<p>Capacity: {chaining_table.capacity}; entries: {chaining_table.size}; "
+            f"load factor: {chaining_table.load_factor:.3f}</p>"
+            f'{"".join(chain_sections)}'
+            "<h2>Linear probing</h2>"
+            f"<p>Capacity: {linear_table.capacity}; entries: {linear_table.size}; "
+            f"load factor: {linear_table.load_factor:.3f}</p>"
+            f'<div class="chain">{"".join(linear_entries)}</div>'
             '<p><a href="/">Back to URL shortener</a></p></main>'
         )
-        return self._page("Current hash table", content)
+        return self._page("Hash table comparison", content)
 
     @staticmethod
-    def _table_node(table, url: str, code: str) -> str:
+    def _table_node(
+        table: HashTable[str] | LinearProbingHashTable[str],
+        url: str,
+        code: str,
+        probes: int,
+        cell_type: str,
+        location_index: int,
+    ) -> str:
         safe_url = escape(url, quote=True)
         safe_code = escape(code, quote=True)
         link_path = f"/{safe_code}"
         steps = table.hash_steps(url)
         calculations = []
-        for index, (character, previous, value) in enumerate(steps, start=1):
+        for step_number, (character, previous, value) in enumerate(steps, start=1):
             char = escape(repr(character), quote=True)
             calculations.append(
-                f"<li><code>h{index} = (31 &times; {previous} + "
+                f"<li><code>h{step_number} = (31 &times; {previous} + "
                 f"ord({char}) = {ord(character)}) mod {table.capacity} = {value}"
                 "</code></li>"
             )
         final_index = steps[-1][2] if steps else 0
         return (
             '<article class="node">'
+            f"<p>{cell_type} index: {location_index}</p>"
             f"<p>URL key: <code>{safe_url}</code></p>"
             f"<p>Short code: <code>{safe_code}</code></p>"
             f'<p>Short link: <a href="{link_path}">{link_path}</a></p>'
             "<details><summary>Horner hash calculation</summary>"
+            f"<p>{'Nodes compared' if cell_type == 'Bucket' else 'Slots examined'} "
+            f"to find this entry: {probes}</p>"
             "<ol>"
             f'{"".join(calculations)}'
             "</ol>"
-            f"<p>Final bucket index: {final_index}</p>"
+            f"<p>Final bucket index: {final_index} (initial slot index)</p>"
             "</details></article>"
         )
 

@@ -1,4 +1,4 @@
-"""Measure separate-chaining search costs at several table load factors."""
+"""Compare separate chaining and linear probing search costs."""
 
 import argparse
 import csv
@@ -7,14 +7,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from src.hash_table import HashTable
+from src.linear_probing import LinearProbingHashTable
 
 CAPACITY = 4093
-LOAD_FACTORS = tuple(step / 4 for step in range(1, 17))
+LOAD_FACTORS = tuple(step / 10 for step in range(1, 10))
 DEFAULT_SEED = 2026
 
 
 @dataclass(frozen=True)
 class Measurement:
+    method: str
     target_load_factor: float
     load_factor: float
     item_count: int
@@ -31,55 +33,75 @@ def _random_urls(rng: random.Random, count: int, host: str) -> list[str]:
     ]
 
 
-def measure_load_factor(
+def _measure(
+    method: str,
+    table: HashTable[int] | LinearProbingHashTable[int],
     target_load_factor: float,
     urls: list[str],
     failed_urls: list[str],
 ) -> Measurement:
-    """Measure successful and unsuccessful node comparisons for one load."""
     item_count = round(target_load_factor * CAPACITY)
-    table: HashTable[int] = HashTable(capacity=CAPACITY, max_load=None)
-
     for index, url in enumerate(urls[:item_count]):
         table.put(url, index)
 
-    successful_comparisons = 0
+    successful_probes = 0
     for url in urls[:item_count]:
-        found, _, comparisons = table.search(url)
+        found, _, probes = table.search(url)
         if not found:
             raise RuntimeError(f"inserted URL was not found: {url}")
-        successful_comparisons += comparisons
+        successful_probes += probes
 
-    failed_comparisons = 0
+    failed_probes = 0
     for url in failed_urls[:item_count]:
-        found, _, comparisons = table.search(url)
+        found, _, probes = table.search(url)
         if found:
             raise RuntimeError(f"failure probe unexpectedly matched: {url}")
-        failed_comparisons += comparisons
+        failed_probes += probes
 
     load_factor = table.load_factor
+    if method == "separate_chaining":
+        success_theory = 1 + load_factor / 2
+        failure_theory = load_factor
+    else:
+        success_theory = (1 + 1 / (1 - load_factor)) / 2
+        failure_theory = (1 + 1 / (1 - load_factor) ** 2) / 2
+
     return Measurement(
+        method=method,
         target_load_factor=target_load_factor,
         load_factor=load_factor,
         item_count=item_count,
-        success_average=successful_comparisons / item_count,
-        success_theory=1 + load_factor / 2,
-        failure_average=failed_comparisons / item_count,
-        failure_theory=load_factor,
+        success_average=successful_probes / item_count,
+        success_theory=success_theory,
+        failure_average=failed_probes / item_count,
+        failure_theory=failure_theory,
     )
 
 
 def run_experiment(seed: int = DEFAULT_SEED) -> list[Measurement]:
-    """Run the experiment with deterministic random URLs for reproducibility."""
+    """Measure both methods using identical keys, capacity, and query keys."""
     rng = random.Random(seed)
     max_count = round(LOAD_FACTORS[-1] * CAPACITY)
     urls = _random_urls(rng, max_count, "example.com")
     failed_urls = _random_urls(rng, max_count, "not-present.example")
+    measurements = []
 
-    return [
-        measure_load_factor(target, urls, failed_urls)
-        for target in LOAD_FACTORS
-    ]
+    for target in LOAD_FACTORS:
+        tables = (
+            (
+                "separate_chaining",
+                HashTable[int](capacity=CAPACITY, max_load=None),
+            ),
+            (
+                "linear_probing",
+                LinearProbingHashTable[int](capacity=CAPACITY, max_load=None),
+            ),
+        )
+        for method, table in tables:
+            measurements.append(
+                _measure(method, table, target, urls, failed_urls)
+            )
+    return measurements
 
 
 def write_csv(measurements: list[Measurement], path: Path) -> None:
@@ -89,6 +111,7 @@ def write_csv(measurements: list[Measurement], path: Path) -> None:
         "load_factor",
         "items",
         "capacity",
+        "method",
         "success_average",
         "success_theory",
         "failure_average",
@@ -100,10 +123,11 @@ def write_csv(measurements: list[Measurement], path: Path) -> None:
         for result in measurements:
             writer.writerow(
                 {
-                    "target_load_factor": f"{result.target_load_factor:.2f}",
+                    "target_load_factor": f"{result.target_load_factor:.1f}",
                     "load_factor": f"{result.load_factor:.6f}",
                     "items": result.item_count,
                     "capacity": CAPACITY,
+                    "method": result.method,
                     "success_average": f"{result.success_average:.6f}",
                     "success_theory": f"{result.success_theory:.6f}",
                     "failure_average": f"{result.failure_average:.6f}",
@@ -113,52 +137,59 @@ def write_csv(measurements: list[Measurement], path: Path) -> None:
 
 
 def write_svg(measurements: list[Measurement], path: Path) -> None:
-    """Draw measured and theoretical search costs without external libraries."""
-    width, height = 900, 560
-    left, right, top, bottom = 78, 28, 54, 72
+    """Draw all measured and theoretical costs in a single SVG."""
+    width, height = 1000, 620
+    left, right, top, bottom = 82, 28, 54, 105
     chart_width = width - left - right
     chart_height = height - top - bottom
     max_alpha = max(result.load_factor for result in measurements)
-    max_cost = max(result.failure_average for result in measurements)
-    max_cost = max(5.0, max_cost * 1.15)
+    max_cost = max(
+        max(result.failure_average, result.failure_theory)
+        for result in measurements
+    ) * 1.08
 
     def point(alpha: float, cost: float) -> tuple[float, float]:
         x = left + alpha / max_alpha * chart_width
         y = top + chart_height - cost / max_cost * chart_height
         return x, y
 
-    def polyline(
-        values: list[tuple[Measurement, float]],
-        color: str,
-        dashed: bool = False,
-    ) -> str:
-        points = " ".join(
-            f"{point(result.load_factor, value)[0]:.2f},"
-            f"{point(result.load_factor, value)[1]:.2f}"
-            for result, value in values
-        )
-        dash = ' stroke-dasharray="7 5"' if dashed else ""
-        return (
-            f'<polyline points="{points}" fill="none" stroke="{color}" '
-            f'stroke-width="2.5"{dash}/>'
-        )
-
-    def markers(values: list[tuple[Measurement, float]], color: str) -> str:
-        circles = []
-        for result, value in values:
-            x, y = point(result.load_factor, value)
-            circles.append(
-                f'<circle cx="{x:.2f}" cy="{y:.2f}" r="3.5" fill="{color}"/>'
-            )
-        return "\n".join(circles)
+    series = []
+    for method, color, label in (
+        ("separate_chaining", "#1769aa", "Separate chaining"),
+        ("linear_probing", "#c43b32", "Linear probing"),
+    ):
+        results = [result for result in measurements if result.method == method]
+        for kind, title in (
+            ("success", "successful"),
+            ("failure", "unsuccessful"),
+        ):
+            for source, suffix, dashed in (
+                ("average", "measured", False),
+                ("theory", "theory", True),
+            ):
+                series.append(
+                    (
+                        f"{label} {title} {suffix}",
+                        color,
+                        dashed,
+                        [
+                            (
+                                result.load_factor,
+                                getattr(result, f"{kind}_{source}"),
+                            )
+                            for result in results
+                        ],
+                    )
+                )
 
     svg = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
         f'viewBox="0 0 {width} {height}" role="img">',
-        "<title>Separate-chaining hash table search costs</title>",
-        "<desc>Measured and theoretical average node comparisons by load factor.</desc>",
+        "<title>Hash-table search cost comparison</title>",
+        "<desc>Measured and theoretical successful and unsuccessful probe counts "
+        "for separate chaining and linear probing.</desc>",
         '<rect width="100%" height="100%" fill="white"/>',
-        '<text x="450" y="28" text-anchor="middle" font-size="18">'
+        f'<text x="{width / 2}" y="28" text-anchor="middle" font-size="18">'
         "Hash-table search cost vs. load factor</text>",
     ]
 
@@ -182,55 +213,49 @@ def write_svg(measurements: list[Measurement], path: Path) -> None:
             f'x2="{left + chart_width}" y2="{top + chart_height}" stroke="#333333"/>',
         ]
     )
-    for tick in range(5):
-        alpha = max_alpha * tick / 4
-        x = left + chart_width * tick / 4
+    for tick in range(10):
+        alpha = max_alpha * tick / 9
+        x = left + chart_width * tick / 9
         svg.append(
             f'<text x="{x:.2f}" y="{top + chart_height + 22}" text-anchor="middle" '
             f'font-size="12">{alpha:.1f}</text>'
         )
     svg.extend(
         [
-            f'<text x="{left + chart_width / 2:.2f}" y="{height - 20}" '
+            f'<text x="{left + chart_width / 2:.2f}" y="{height - 12}" '
             'text-anchor="middle" font-size="14">Load factor (α)</text>',
             f'<text x="20" y="{top + chart_height / 2:.2f}" '
             f'transform="rotate(-90 20 {top + chart_height / 2:.2f})" '
-            'text-anchor="middle" font-size="14">Average node comparisons</text>',
+            'text-anchor="middle" font-size="14">Average probes</text>',
         ]
     )
 
-    success_measured = [(result, result.success_average) for result in measurements]
-    success_theory = [(result, result.success_theory) for result in measurements]
-    failure_measured = [(result, result.failure_average) for result in measurements]
-    failure_theory = [(result, result.failure_theory) for result in measurements]
-    svg.extend(
-        [
-            polyline(success_measured, "#1769aa"),
-            markers(success_measured, "#1769aa"),
-            polyline(success_theory, "#1769aa", dashed=True),
-            polyline(failure_measured, "#c43b32"),
-            markers(failure_measured, "#c43b32"),
-            polyline(failure_theory, "#c43b32", dashed=True),
-        ]
-    )
-
-    legend = (
-        ("Success measured", "#1769aa", False),
-        ("Success theory: 1 + α/2", "#1769aa", True),
-        ("Failure measured", "#c43b32", False),
-        ("Failure theory: α", "#c43b32", True),
-    )
-    for index, (label, color, dashed) in enumerate(legend):
-        x = left + (index % 2) * 365
-        y = height - 48 + (index // 2) * 18
+    for _, color, dashed, values in series:
+        points = " ".join(
+            f"{point(alpha, cost)[0]:.2f},{point(alpha, cost)[1]:.2f}"
+            for alpha, cost in values
+        )
         dash = ' stroke-dasharray="7 5"' if dashed else ""
         svg.append(
-            f'<line x1="{x}" y1="{y}" x2="{x + 30}" y2="{y}" stroke="{color}" '
-            f'stroke-width="2.5"{dash}/>'
+            f'<polyline points="{points}" fill="none" stroke="{color}" '
+            f'stroke-width="2.2"{dash}/>'
         )
+        if not dashed:
+            for alpha, cost in values:
+                x, y = point(alpha, cost)
+                svg.append(
+                    f'<circle cx="{x:.2f}" cy="{y:.2f}" r="3" fill="{color}"/>'
+                )
+
+    for index, (label, color, dashed, _) in enumerate(series):
+        x = left + (index % 2) * 440
+        y = height - 76 + (index // 2) * 17
+        dash = ' stroke-dasharray="7 5"' if dashed else ""
         svg.append(
-            f'<text x="{x + 38}" y="{y + 4}" font-size="12">{label}</text>'
+            f'<line x1="{x}" y1="{y}" x2="{x + 28}" y2="{y}" stroke="{color}" '
+            f'stroke-width="2.2"{dash}/>'
         )
+        svg.append(f'<text x="{x + 36}" y="{y + 4}" font-size="11">{label}</text>')
     svg.append("</svg>")
     path.write_text("\n".join(svg) + "\n", encoding="utf-8")
 
@@ -238,14 +263,14 @@ def write_svg(measurements: list[Measurement], path: Path) -> None:
 def print_table(measurements: list[Measurement]) -> None:
     """Print measured averages alongside their theoretical values."""
     print(
-        " alpha | items | success measured | success theory | "
-        "failure measured | failure theory"
+        " method             | alpha | success measured/theory | "
+        "failure measured/theory"
     )
     for result in measurements:
         print(
-            f" {result.load_factor:5.2f} | {result.item_count:5d} | "
-            f"{result.success_average:16.4f} | {result.success_theory:14.4f} | "
-            f"{result.failure_average:16.4f} | {result.failure_theory:14.4f}"
+            f" {result.method:19} | {result.load_factor:5.2f} | "
+            f"{result.success_average:7.3f}/{result.success_theory:7.3f} | "
+            f"{result.failure_average:7.3f}/{result.failure_theory:7.3f}"
         )
 
 

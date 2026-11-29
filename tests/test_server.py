@@ -82,6 +82,11 @@ class ShortenerServerTests(unittest.TestCase):
         self.assertIn("<details>", body)
         self.assertIn("Horner hash calculation", body)
         self.assertIn("Final bucket index:", body)
+        self.assertIn("Separate chaining", body)
+        self.assertIn("Linear probing", body)
+        self.assertIn("Slots examined to find this entry: 1", body)
+        self.assertIn("Bucket index: 5", body)
+        self.assertIn("Cell index: 5", body)
         self.assertIn("&amp;", body)
 
 
